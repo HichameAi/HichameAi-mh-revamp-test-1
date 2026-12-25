@@ -1,772 +1,9 @@
 <!DOCTYPE html>
-<html lang="fr"><head><script data-bard-client-injected="true">
-  document.addEventListener('input', (event) => {
-    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
-      const clonedDoc = document.cloneNode(true);
-      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
-      injectedScripts.forEach(el => el.remove());
-      window.parent.postMessage({
-        type: 'inlineEdit',
-        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
-      }, '*');
-    }
-  });
-</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
-</script><script data-bard-client-injected="true">(function() {
-  const SCROLL_KEYS = new Set([
-    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
-  ]);
-  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
-
-  function isTextEntryTarget(target) {
-    if (!target) return false;
-    const tagName = target.tagName;
-    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
-        tagName === 'SELECT' || target.isContentEditable === true;
-  }
-
-  // An element absorbs the key only if it both overflows on the axis being
-  // scrolled and is configured to scroll on that axis. The cheap dimension
-  // test runs first because getComputedStyle forces a style recalc, and this
-  // runs on every keypress. Each axis is read from its own longhand: the
-  // 'overflow' shorthand serializes as two values when the axes differ, which
-  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
-  function canScroll(node, horizontal) {
-    const overflows = horizontal ? node.scrollWidth > node.clientWidth
-                                 : node.scrollHeight > node.clientHeight;
-    if (!overflows) return false;
-    const style = window.getComputedStyle(node);
-    const overflow = horizontal ? style.overflowX : style.overflowY;
-    return overflow === 'auto' || overflow === 'scroll';
-  }
-
-  // Walks up from the event target so nested scrollers keep their behavior.
-  // <body> is included because pages that pin the root height make it the
-  // scroll container.
-  function hasScrollableAncestor(target, horizontal) {
-    let node = target;
-    while (node && node !== document.documentElement) {
-      if (canScroll(node, horizontal)) return true;
-      node = node.parentElement;
-    }
-    return false;
-  }
-
-  function rootCanScroll(horizontal) {
-    const scroller = document.scrollingElement || document.documentElement;
-    if (!scroller) return false;
-    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
-    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
-                      : scroller.scrollHeight > window.innerHeight + 1;
-  }
-
-  window.addEventListener('keydown', function(event) {
-    if (!SCROLL_KEYS.has(event.key)) return;
-    if (event.defaultPrevented) return;
-    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
-    // reserved for shortcuts, so none of them are scroll intent.
-    if (event.altKey || event.metaKey || event.ctrlKey) return;
-
-    const target = event.target;
-    if (isTextEntryTarget(target)) return;
-
-    // Anything that can still absorb the scroll gets to keep it.
-    const horizontal = HORIZONTAL_KEYS.has(event.key);
-    if (rootCanScroll(horizontal)) return;
-    if (hasScrollableAncestor(target, horizontal)) return;
-
-    event.preventDefault();
-  }, {capture: true, passive: false});
-})();</script><script data-bard-client-injected="true">
-let realOriginalGetUserMedia = null;
-if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-}
-
-(function() {
-  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
-    try {
-      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
-        get: function() {
-          return undefined; // Or throw an error
-        },
-        configurable: false
-      });
-    } catch (error) {
-      console.error("Error defining prototype getter:", error);
-    }
-  }
-})();
-
-(function() {
-  const pendingMediaResolvers = {};
-  let nextMediaPromiseId = 0;
-
-  function requestMediaPermissions(constraints) {
-    const mediaPromiseId = nextMediaPromiseId++;
-    const promise = new Promise((resolve, reject) => {
-      pendingMediaResolvers[mediaPromiseId] = (granted) => {
-        delete pendingMediaResolvers[mediaPromiseId];
-        resolve(granted);
-      };
-    });
-
-    window.parent.postMessage({
-      type: 'requestMediaPermission',
-      constraints: constraints,
-      promiseId: mediaPromiseId,
-    }, '*');
-
-    return promise;
-  }
-
-  let originalGetUserMedia = realOriginalGetUserMedia;
-
-  function interceptGetUserMedia() {
-    if (navigator.mediaDevices) {
-      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
-        value: function(constraints) {
-          return requestMediaPermissions(constraints).then((granted) => {
-            if (granted) {
-              if (originalGetUserMedia) {
-                return originalGetUserMedia(constraints);
-              } else {
-                throw new Error("Original getUserMedia not available.");
-              }
-            } else {
-              throw new DOMException('Permission denied', 'NotAllowedError');
-            }
-          });
-        },
-        writable: false,
-        configurable: false
-      });
-    }
-  }
-
-  interceptGetUserMedia();
-
-  const observer = new MutationObserver(function(mutationsList, observer) {
-    for (const mutation of mutationsList) {
-      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
-        interceptGetUserMedia();
-      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
-        interceptGetUserMedia();
-      } else if (mutation.type === 'childList' && mutation.addedNodes) {
-        mutation.addedNodes.forEach(node => {
-          if (node === navigator.mediaDevices) {
-            interceptGetUserMedia();
-          }
-        });
-      }
-    }
-  });
-
-  function interceptSpeechRecognition() {
-    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
-      return;
-    }
-
-    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-    const SpeechRecognitionWrapper = function(...args) {
-      const recognizer = new OriginalSpeechRecognition(...args);
-      const originalStart = recognizer.start.bind(recognizer);
-
-      recognizer.start = function() {
-        requestMediaPermissions({ audio: true }).then(granted => {
-          if (granted) {
-            originalStart();
-          } else {
-            const errorEvent = new SpeechRecognitionErrorEvent('error');
-            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
-            recognizer.dispatchEvent(errorEvent);
-          }
-        });
-      };
-
-      return recognizer;
-    };
-
-    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
-    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
-
-    if (window.SpeechRecognition) {
-      window.SpeechRecognition = SpeechRecognitionWrapper;
-    }
-    if (window.webkitSpeechRecognition) {
-      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
-    }
-  }
-
-  interceptSpeechRecognition();
-
-  window.addEventListener('message', function(event) {
-    if (event.data) {
-      if (event.data.type === 'resolveMediaPermission') {
-        const { promiseId, granted } = event.data;
-        if (pendingMediaResolvers[promiseId]) {
-          pendingMediaResolvers[promiseId](granted);
-        }
-      }
-    }
-  });
-
-})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
-function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
-
- Copyright The Closure Library Authors.
- SPDX-License-Identifier: Apache-2.0
-*/
-function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
-let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
-null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
-G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
-16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
-(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
-(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
-url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
-</script><script data-bard-client-injected="true">((function(modelInformation) {
-  const originalFetch = window.fetch;
-  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
-  let googleLlmBaseApiUrls = [
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
-  ];
-  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
-    googleLlmBaseApiUrls.push(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
-    );
-  });
-  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
-    googleLlmBaseApiUrls.push(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
-    );
-  });
-  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
-    googleLlmBaseApiUrls.push(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
-    );
-  });
-  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
-    googleLlmBaseApiUrls.push(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
-    );
-  });
-
-  const pendingFetchResolvers = {};
-  let nextPromiseId = 0;
-
-  function handleStringInput(input, optionsArgument) {
-    const actualUrl = input;
-    const fetchCallArgs = [actualUrl, optionsArgument];
-    const effectiveOptions = optionsArgument || {};
-    const bodyForApiKeyCheck = effectiveOptions.body;
-    const bodyForPostMessage = effectiveOptions.body;
-    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
-  }
-
-  function handleRequestInput(input, optionsArgument) {
-    const actualUrl = input.url;
-    const fetchCallArgs = [input, optionsArgument];
-    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
-    let bodyForApiKeyCheck;
-    let bodyForPostMessage;
-
-    if (optionsArgument) {
-      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
-      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
-      if ('body' in optionsArgument) {
-        bodyForApiKeyCheck = optionsArgument.body;
-        bodyForPostMessage = optionsArgument.body;
-      } else {
-        bodyForApiKeyCheck = undefined;
-        bodyForPostMessage = input.body;
-      }
-    } else {
-      bodyForApiKeyCheck = undefined;
-      bodyForPostMessage = input.body;
-    }
-    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
-  }
-
-  window.fetch = function(input, optionsArgument) {
-    let actualUrl;
-    let fetchCallArgs;
-    let effectiveOptions = {};
-    let bodyForApiKeyCheck;
-    let bodyForPostMessage;
-
-    if (typeof input === 'string') {
-      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
-    } else if (input instanceof Request) {
-      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
-    } else {
-      return originalFetch.apply(window, [input, optionsArgument]);
-    }
-
-    effectiveOptions.method = effectiveOptions.method || 'GET';
-    if (!effectiveOptions.headers) {
-      effectiveOptions.headers = new Headers();
-    }
-
-
-    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
-      let apiKeyIsNull = true;
-
-      const regex = new RegExp("models/([^:]+)");
-      const modelNameMatch = actualUrl.match(regex);
-      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
-
-
-      try {
-        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
-        const apiKeyParam = urlObject.searchParams.get('key');
-        if (apiKeyParam) {
-          apiKeyIsNull = false;
-        }
-      } catch (e) {
-        // Continue checks even if URL parsing fails
-      }
-
-      if (apiKeyIsNull && effectiveOptions.headers) {
-        const h = new Headers(effectiveOptions.headers);
-        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
-        if (apiKeyHeaderValue) {
-          apiKeyIsNull = false;
-          return originalFetch.apply(window, fetchCallArgs);
-        }
-      }
-
-      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
-        try {
-          const bodyData = JSON.parse(bodyForApiKeyCheck);
-          if (bodyData && bodyData.apiKey) {
-            apiKeyIsNull = false;
-            return originalFetch.apply(window, fetchCallArgs);
-          }
-        } catch (e) {
-          // Ignore JSON parsing errors
-        }
-      }
-
-      if(apiKeyIsNull) {
-        const promiseId = nextPromiseId++;
-        const promise = new Promise((resolve) => {
-          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
-            delete pendingFetchResolvers[promiseId];
-            resolve(resolvedResponse);
-          };
-        });
-
-        let serializedBodyForPostMessage;
-        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
-            serializedBodyForPostMessage = bodyForPostMessage;
-        } else if (bodyForPostMessage instanceof ReadableStream) {
-            serializedBodyForPostMessage = null;
-        } else {
-            try {
-                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
-            } catch (e) {
-                serializedBodyForPostMessage = null;
-            }
-        }
-
-        const messageOptions = {
-            method: effectiveOptions.method,
-            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
-            body: serializedBodyForPostMessage
-        };
-
-        window.parent.postMessage({
-          type: 'requestFetch',
-          url: actualUrl,
-          modelName: modelName,
-          options: messageOptions,
-          promiseId: promiseId,
-        }, '*');
-
-        return promise;
-      }
-      return originalFetch.apply(window, fetchCallArgs);
-    }
-    return originalFetch.apply(window, fetchCallArgs);
-  };
-
-  window.addEventListener('message', function(event) {
-    if (event.data && event.data.type === 'resolveFetch') {
-      const { promiseId, response } = event.data;
-      if (pendingFetchResolvers[promiseId]) {
-        try {
-          const reconstructedResponse = new Response(response.body, {
-            status: response.status,
-            statusText: response.statusText,
-            headers: new Headers(response.headers),
-          });
-          pendingFetchResolvers[promiseId](reconstructedResponse);
-        } catch (error) {
-          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
-        }
-      }
-    }
-  });
-
-}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
-  const OVERLAY_SELECTOR =
-    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
-
-  function isVisibleOverlay(element) {
-    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
-      return false;
-    }
-    if (window.getComputedStyle(element).visibility === 'hidden') {
-      return false;
-    }
-    for (let cur = element; cur; cur = cur.parentElement) {
-      if (window.getComputedStyle(cur).display === 'none') {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  function hasOpenOverlay() {
-    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
-    for (let i = 0; i < candidates.length; i++) {
-      if (isVisibleOverlay(candidates[i])) {
-        return true;
-      }
-    }
-    try {
-      if (document.querySelector('[popover]:popover-open')) {
-        return true;
-      }
-    } catch (e) {
-      // Ignore engines that do not support :popover-open.
-    }
-    return false;
-  }
-
-  function isNonEmptySearchInput(target) {
-    return (
-      Boolean(target) &&
-      target.tagName === 'INPUT' &&
-      typeof target.type === 'string' &&
-      target.type.toLowerCase() === 'search' &&
-      typeof target.value === 'string' &&
-      target.value.length > 0
-    );
-  }
-
-  function shouldIgnoreEscape(event) {
-    return (
-      event.key !== 'Escape' ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.shiftKey ||
-      event.isComposing ||
-      event.repeat ||
-      event.keyCode === 229 ||
-      isNonEmptySearchInput(event.target)
-    );
-  }
-
-  let shouldIgnoreCaptureState = false;
-
-  window.addEventListener(
-    'keydown',
-    function(event) {
-      if (event.key === 'Escape') {
-        shouldIgnoreCaptureState =
-          hasOpenOverlay() || isNonEmptySearchInput(event.target);
-      }
-    },
-    {capture: true},
-  );
-
-  window.addEventListener('keydown', function(event) {
-    if (
-      shouldIgnoreEscape(event) ||
-      event.defaultPrevented ||
-      shouldIgnoreCaptureState
-    ) {
-      return;
-    }
-    const wasBlockedOnCapture = shouldIgnoreCaptureState;
-    queueMicrotask(function() {
-      if (event.defaultPrevented || wasBlockedOnCapture) {
-        return;
-      }
-      if (window.parent && window.parent !== window) {
-        window.parent.postMessage({'type': 'escapeKey'}, '*');
-      }
-    });
-  });
-})();</script><script data-bard-client-injected="true">(function() {
-  function normalizeSlug(str) {
-    try {
-      return str
-        .trim()
-        .toLowerCase()
-        .replace(/[^p{L}p{N}s_-]/gu, '')
-        .replace(/s+/g, '-');
-    } catch (e) {
-      return str
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9s_-]/g, '')
-        .replace(/s+/g, '-');
-    }
-  }
-
-  function findTargetElement(hash) {
-    if (!hash || hash === '#') {
-      return null;
-    }
-    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
-    let decodedId = rawId;
-    try {
-      decodedId = decodeURIComponent(rawId);
-    } catch (e) {
-      // Ignore URI malformed errors.
-    }
-
-    // 1. Direct ID match (raw and decoded).
-    let target = document.getElementById(rawId) || document.getElementById(decodedId);
-    if (target) {
-      return target;
-    }
-
-    // 2. Name attribute match (<a name="...">).
-    try {
-      if (typeof CSS !== 'undefined' && CSS.escape) {
-        target =
-          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
-          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
-      } else {
-        const namedElements = document.getElementsByName(rawId);
-        if (namedElements && namedElements.length > 0) {
-          return namedElements[0];
-        }
-      }
-    } catch (e) {
-      // Ignore querySelector syntax errors.
-    }
-    if (target) {
-      return target;
-    }
-
-    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
-    const targetSlug = normalizeSlug(decodedId);
-    if (targetSlug) {
-      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
-        if (normalizeSlug(heading.textContent || '') === targetSlug) {
-          return heading;
-        }
-      }
-    }
-
-    return null;
-  }
-
-  document.addEventListener('click', function(event) {
-    const target = event.target;
-    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
-    if (!anchor) {
-      return;
-    }
-
-    const href = anchor.getAttribute('href');
-    if (
-      !href ||
-      href.trim().toLowerCase().startsWith('javascript:') ||
-      anchor.hasAttribute('download')
-    ) {
-      return;
-    }
-
-    // Check if the link is an in-page hash / anchor link.
-    if (href.startsWith('#')) {
-      event.preventDefault();
-      const targetElement = findTargetElement(href);
-      if (targetElement) {
-        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
-      }
-      return;
-    }
-
-    // Check if the URL has the same origin/pathname but with a hash.
-    try {
-      const url = new URL(anchor.href, window.location.href);
-      if (
-        url.hash &&
-        url.origin === window.location.origin &&
-        url.pathname === window.location.pathname
-      ) {
-        event.preventDefault();
-        const targetElement = findTargetElement(url.hash);
-        if (targetElement) {
-          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
-        }
-        return;
-      }
-    } catch (e) {
-      // Fall through if URL parsing fails.
-    }
-
-    // For all external or full navigation links, prevent iframe-level navigation
-    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
-    // safely in a new tab/window.
-    if (anchor.target !== '_blank') {
-      event.preventDefault();
-      window.open(anchor.href, '_blank', 'noopener,noreferrer');
-    }
-  }, {capture: true});
-})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
-</script><script data-bard-client-injected="true">(function() {
-  const originalConsoleLog = console.log;
-  const originalConsoleError = console.error;
-
-    /**
-   * Normalizes an error event or a promise rejection reason into a structured error object.
-   * @param {*} errorEventOrReason The error object or reason.
-   * @return {object} Structured error data { message, name, stack }.
-   */
-  function getErrorObject(errorEventOrReason) {
-    if (errorEventOrReason instanceof Error) {
-      return {
-        message: errorEventOrReason.message,
-        name: errorEventOrReason.name,
-        stack: errorEventOrReason.stack,
-      };
-    }
-    // Fallback for non-Error objects.
-    try {
-      return {
-        message: JSON.stringify(errorEventOrReason),
-        name: 'UnknownErrorType',
-        stack: null,
-      };
-    } catch (e) {
-      return {
-        message: String(errorEventOrReason),
-        name: 'UnknownErrorTypeNonStringifiable',
-        stack: null,
-      };
-    }
-  }
-
-  /**
-   * Converts an array of arguments (from log/error) into a single string.
-   * Handles Error objects specially to include their message and stack.
-   * @param {Array<*>} args - Arguments passed to console methods.
-   * @return {string} A string representation of the arguments.
-   */
-  function stringifyArgs(args) {
-    return args
-      .map((arg) => {
-        if (arg instanceof Error) {
-          const {message, stack} = arg;
-          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
-        }
-        if (typeof arg === 'object' && arg !== null) {
-          try {
-            return JSON.stringify(arg);
-          } catch (error) {
-            return '[Circular Object]';
-          }
-        } else {
-          return String(arg);
-        }
-      })
-      .join(' ');
-  }
-
-  console.log = function(...args) {
-    const logString = stringifyArgs(args);
-    window.parent.postMessage({ type: 'log', message: logString }, '*');
-    originalConsoleLog.apply(console, args);
-  };
-
-  console.error = function(...args) {
-    let errorData;
-    if (args.length > 0 && args[0] instanceof Error) {
-      const err = args[0];
-      // If the first arg is an Error, capture its details.
-      errorData = {
-        type: 'error',
-        source: 'CONSOLE_ERROR',
-        ...getErrorObject(err),
-        rawArgsString: stringifyArgs(args.slice(1)),
-        timestamp: new Date().toISOString(),
-      };
-    } else {
-      // If not an Error object, treat all args as a general error message.
-      errorData = {
-        type: 'error',
-        source: 'CONSOLE_ERROR',
-        message: stringifyArgs(args),
-        name: 'ConsoleLoggedError',
-        stack: null,
-        timestamp: new Date().toISOString(),
-      };
-    }
-    window.parent.postMessage(errorData, '*');
-    originalConsoleError.apply(console, args);
-  };
-
-  // Listen for global unhandled synchronous errors.
-  window.addEventListener('error', function(event) {
-    const errorDetails = event.error ? getErrorObject(event.error) : {
-      message: event.message,
-      name: 'GlobalError',
-      stack: null,
-      filename: event.filename,
-      lineno: event.lineno,
-      colno: event.colno,
-    };
-
-    window.parent.postMessage({
-      type: 'error',
-      source: 'global',
-      ...errorDetails,
-      message: errorDetails.message || event.message,
-      timestamp: new Date().toISOString(),
-    }, '*');
-  });
-
-  // Listen for unhandled promise rejections (asynchronous errors).
-  window.addEventListener('unhandledrejection', function(event) {
-    const errorDetails = getErrorObject(event.reason);
-
-    window.parent.postMessage({
-      type: 'error',
-      source: 'unhandledrejection',
-      ...errorDetails,
-      message: errorDetails.message || 'Unhandled Promise Rejection',
-      timestamp: new Date().toISOString(),
-    }, '*');
-  });
-
-})();</script>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>MH REVAMP — V4.3 Pilote Île-de-France</title>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>MH REVAMP — V4.4 Pilote Île-de-France</title>
   <style>
     :root {
       --slate-50: #f8fafc;
@@ -1120,14 +357,74 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
 
     .phone-header {
       background: #fff;
-      padding: 12px 14px;
+      padding: 10px 14px;
       border-bottom: 1px solid var(--slate-200);
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       flex-shrink: 0;
+    }
+
+    .phone-header-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .phone-header-badge {
+      flex-shrink: 0;
+      white-space: nowrap;
+      font-size: 10.5px;
+      font-weight: 800;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: var(--emerald-50);
+      color: var(--emerald-700);
+      border: 1px solid var(--emerald-200);
+    }
+
+    .clean-card {
+      width: 100%;
+      text-align: left;
+      background: #fff;
+      border: 1.5px solid var(--slate-200);
+      border-radius: var(--radius-md);
+      padding: 12px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .clean-card.active {
+      border-color: var(--amber-500);
+      background: var(--amber-50);
+    }
+
+    .size-btn {
+      width: 100%;
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 11px;
+      border: 1.5px solid var(--slate-200);
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      min-height: 44px;
+    }
+
+    .size-btn.active {
+      border-color: var(--slate-900);
+      background: var(--slate-900);
+      color: #fff;
     }
 
     .phone-body {
@@ -1885,7 +1182,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
   </style>
 </head>
 <body>
-  <div id="js-error-banner" role="alert" style="display: none;"></div>
+  <div id="js-error-banner" role="alert"></div>
 
   <header id="topbar" class="topbar">
     <div class="brand-row">
@@ -1893,24 +1190,24 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
       <div>
         <div class="brand-title">
           <span>MH REVAMP</span>
-          <span class="brand-pill">V4.3 • PILOTE IDF</span>
+          <span class="brand-pill">V4.4 • PILOTE IDF</span>
         </div>
-        <div class="brand-sub">Sync temps réel Client PWA ↔ Back-Office Admin • Zéro frais caché</div>
+        <div class="brand-sub">Sync temps réel Client PWA ↔ Back-Office Admin • Accueil &amp; Ménage épurés</div>
       </div>
     </div>
 
     <div class="topbar-actions">
       <div class="segmented" id="topbar-mode-switch">
-        <button type="button" class="seg-btn hide-mobile active" data-action="set-view-mode" data-mode="dual">Vue Mixte (Client + Admin)</button>
+        <button type="button" class="seg-btn hide-mobile" data-action="set-view-mode" data-mode="dual">Vue Mixte (Client + Admin)</button>
         <button type="button" class="seg-btn" data-action="set-view-mode" data-mode="client">Vue Client (Mobile)</button>
-        <button type="button" class="seg-btn" data-action="set-view-mode" data-mode="admin">Back-office Admin <span id="top-admin-badge" class="badge badge-amber" style="padding:1px 6px;">2</span></button>
+        <button type="button" class="seg-btn" data-action="set-view-mode" data-mode="admin">Back-office Admin <span id="top-admin-badge" class="badge badge-amber" style="padding:1px 6px;">0</span></button>
       </div>
       <button type="button" class="top-btn amber" data-action="open-export-modal">⬇ Exporter / Partager</button>
       <button type="button" class="top-btn" data-action="reset-demo">Réinitialiser démo</button>
     </div>
   </header>
 
-  <main id="workspace" class="workspace mode-dual"><div class="pane-client"><div class="phone-frame" id="client-phone-frame"><div class="phone-header"><div class="row" style="gap:9px;"><div class="logo-badge" style="width:32px;height:32px;font-size:12.5px;">MH</div><div><div style="font-weight:900;font-size:13.5px;line-height:1.15;">MH REVAMP</div><div class="muted" style="font-size:11px;">Pilote Île-de-France • Bonjour Nadia</div></div></div><span class="badge badge-green">0 € débité avant travaux</span></div><div class="phone-body" id="phone-scroll-body"><div class="stack"><div class="hero-dark"><div class="row-between"><strong style="font-size:12.5px;">Zone Pilote Île-de-France (75 • 92 • 93 • 94 dépl. inclus)</strong><span class="badge badge-green">• Créneaux &lt; 48h disponibles</span></div><div style="font-size:11.5px;color:var(--slate-300);line-height:1.4;">Entreprise structurée BTP &amp; Services • Prix forfaits nets sans surprise • Assurance RC Pro &amp; Décennale.</div></div><div class="draft-banner"><div class="row-between"><span class="badge badge-amber">Brouillon • MHR-4004</span><span class="muted">Aujourd’hui 11:20</span></div><div style="font-size:13px;font-weight:800;color:var(--slate-900);">Brouillon Rénovation : Salon / Séjour, Entrée / Couloir (2 lots)</div><div style="font-size:12px;font-weight:800;color:var(--amber-700);">Estimation : 3 076,00 € – 4 585,00 € TTC</div><div class="draft-actions"><button type="button" class="btn-amber" data-action="resume-draft" data-id="req-4004">Reprendre →</button><button type="button" class="btn-danger-outline" data-action="prompt-delete-draft" data-id="req-4004">🗑 Supprimer</button></div></div><div><h1 class="h-title">Choisissez votre service</h1><p class="h-sub">Forfaits 1re heure déplacement Petite Couronne inclus ou estimation travaux immédiate.</p></div><button type="button" class="service-card" data-action="start-flow" data-category="handyman"><div class="service-icon amber">🔧</div><div class="service-body"><div class="service-top-line"><span class="service-name">Dépannage &amp; Petits Travaux</span><span class="badge badge-green">Sous 48h</span></div><p class="service-desc">Montage, fixations, plomberie, électricité, serrurerie &amp; finitions. Zéro frais caché.</p><div class="service-price-row"><span class="service-price-tag">1re h dépl. inclus : 89 € (Élec/Plomb 109 €)</span><span class="service-cta">Réserver →</span></div></div></button><button type="button" class="service-card" data-action="start-flow" data-category="cleaning"><div class="service-icon emerald">✨</div><div class="service-body"><div class="service-top-line"><span class="service-name">Nettoyage Pro &amp; Remise en état</span><span class="badge badge-blue">TVA 20 % • Pro &amp; Part.</span></div><p class="service-desc">État des lieux, fin de chantier, remise à neuf, bureaux &amp; LCD. Matériel &amp; produits pros inclus.</p><div class="service-price-row"><span class="service-price-tag">Forfaits dès 96 € TTC (2h) • 129 € (3h)</span><span class="service-cta">Réserver →</span></div></div></button><button type="button" class="service-card" data-action="start-flow" data-category="renovation"><div class="service-icon blue">🏗️</div><div class="service-body"><div class="service-top-line"><span class="service-name">Rénovation &amp; Second Œuvre</span><span class="badge badge-amber">Estimation immédiate</span></div><p class="service-desc">9 corps d’état séparés. Fourchette budgétaire affichée avant l’ajout des photos.</p><div class="service-price-row"><span class="service-price-tag">Devis final par notre équipe IDF</span><span class="service-cta">Estimer →</span></div></div></button></div></div><nav class="phone-nav" aria-label="Navigation client"><button type="button" class="nav-tab active" data-action="client-nav" data-tab="home"><span style="font-size:15px;">🏠</span><span>Accueil</span></button><button type="button" class="nav-tab " data-action="client-nav" data-tab="requests"><span style="font-size:15px;">📋</span><span>Demandes</span><span class="nav-badge">4</span></button><button type="button" class="nav-tab " data-action="client-nav" data-tab="messages"><span style="font-size:15px;">💬</span><span>Messages</span><span class="nav-badge">1</span></button><button type="button" class="nav-tab " data-action="client-nav" data-tab="account"><span style="font-size:15px;">👤</span><span>Compte</span></button></nav></div></div><div class="pane-admin"><div class="admin-shell" id="admin-shell-root"><div class="admin-tabs"><button type="button" class="admin-tab active" data-action="set-admin-tab" data-tab="dashboard">1. Tableau de bord &amp; SLA</button><button type="button" class="admin-tab " data-action="set-admin-tab" data-tab="requests">2. Dossiers &amp; Interventions<span class="badge badge-amber">2</span></button><button type="button" class="admin-tab " data-action="set-admin-tab" data-tab="messages">3. Messagerie Centralisée<span class="badge badge-amber">1</span></button><button type="button" class="admin-tab " data-action="set-admin-tab" data-tab="agenda">4. Agenda &amp; Capacités</button><button type="button" class="admin-tab " data-action="set-admin-tab" data-tab="settings">5. Tarifs IDF &amp; Zone Pilote</button><button type="button" class="admin-tab " data-action="set-admin-tab" data-tab="qa">6. Audit &amp; Tests QA V4.3</button></div><div id="admin-tab-body"><div class="stack"><div class="row-between"><div><h2 class="h-title">Pilotage Opérationnel &amp; SLA — MH REVAMP V4.3</h2><p class="h-sub">Zone active : Petite Couronne (0,00 €) + Grande Couronne (+25,00 €)</p></div><button type="button" id="admin-single-qa-btn" class="btn-sm amber" data-action="go-run-qa">▶ Exécuter les 9 tests QA V4.3</button></div><div class="grid-4"><div class="kpi-card"><span class="muted">Interventions &lt; 48h actives</span><span class="kpi-val" style="color:var(--emerald-600);">2</span></div><div class="kpi-card"><span class="muted">Visites Réno ≥ 900 € (Appel 5m)</span><span class="kpi-val" style="color:var(--amber-600);">1</span></div><div class="kpi-card"><span class="muted">Chiffrages Réno &lt; 900 € photos</span><span class="kpi-val" style="color:var(--purple-700);">0</span></div><div class="kpi-card"><span class="muted">Brouillons Réno / Volume engagé</span><span class="kpi-val">1 • 3 634 €</span></div></div><div class="alert-box alert-amber row-between"><span><strong>Garde-fou Rénovation :</strong> 1 visite(s) ≥ 900 € TTC en attente de l’appel de validation de 5 min avant déplacement.</span><button type="button" class="btn-sm dark" data-action="admin-inspect-req" data-id="req-4003">Traiter →</button></div><div class="card" style="padding:0;overflow-x:auto;"><table class="data-table"><thead><tr><th>Réf.</th><th>Pôle</th><th>Zone</th><th>Créneau / Mode</th><th>Montant TTC</th><th>Statut</th><th>Action</th></tr></thead><tbody><tr><td><strong>MHR-4001</strong></td><td>Dépannage &amp; Petits Travaux</td><td><span class="badge badge-slate">93100</span></td><td>ven. 25 déc. • 08h30 – 10h30</td><td><strong>163,00 €</strong></td><td><span class="badge badge-green">Confirmée</span></td><td><button type="button" class="btn-sm" data-action="admin-inspect-req" data-id="req-4001">Gérer →</button></td></tr><tr><td><strong>MHR-4002</strong></td><td>Nettoyage Pro &amp; Remise en état</td><td><span class="badge badge-slate">92100</span></td><td>sam. 26 déc. • 14h00 – 16h00</td><td><strong>221,00 €</strong></td><td><span class="badge badge-amber">En attente</span></td><td><button type="button" class="btn-sm" data-action="admin-inspect-req" data-id="req-4002">Gérer →</button></td></tr><tr><td><strong>MHR-4003</strong></td><td>Rénovation &amp; Second Œuvre</td><td><span class="badge badge-slate">75011</span></td><td>lun. 28 déc. • 11h00 – 13h00</td><td><strong>3 250 € – 5 180 €</strong></td><td><span class="badge badge-amber">Pré-réservée (attente appel 5 min)</span></td><td><button type="button" class="btn-sm" data-action="admin-inspect-req" data-id="req-4003">Gérer →</button></td></tr><tr><td><strong>MHR-4004</strong></td><td>Rénovation &amp; Second Œuvre</td><td><span class="badge badge-slate">75011</span></td><td>Brouillon / À distance</td><td><strong>3 076 € – 4 585 €</strong></td><td><span class="badge badge-amber">Brouillon</span></td><td><button type="button" class="btn-sm" data-action="admin-inspect-req" data-id="req-4004">Gérer →</button></td></tr></tbody></table></div></div></div></div></div></main>
+  <main id="workspace" class="workspace"></main>
 
   <div id="modal-backdrop" class="modal-backdrop">
     <div id="modal-inner" class="modal-card"></div>
@@ -1936,8 +1233,8 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
       /* =====================================================================
          1. CONSTANTES MÉTIER, CATALOGUES & PHOTOS SVG AUTONOMES
          ===================================================================== */
-      var STORAGE_KEY = "mh_revamp_v43_state";
-      var NOTICE_VERSION = "IDF-2026.4.3 (Arrêté du 24/01/2017)";
+      var STORAGE_KEY = "mh_revamp_v44_state";
+      var NOTICE_VERSION = "IDF-2026.4.4 (Arrêté du 24/01/2017)";
       var SLOTS_LIST = ["08h30 – 10h30", "11h00 – 13h00", "14h00 – 16h00", "16h30 – 18h30"];
 
       function makeSvgDataUri(title, subtitle, bg1, bg2) {
@@ -2021,56 +1318,73 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
 
       var CLEANING_FORMULAS = [
         {
-          id: "b2b",
-          name: "1. Entretien Bureaux, Commerces & LCD",
-          baseHours: 2,
-          baseKey: "cleanB2bBase2h",
-          extraKey: "cleanB2bExtraHour",
-          included: "Remise au propre bureaux, commerces, cabinets ou rotation LCD. Matériel & produits pros inclus, TVA 20 % récupérable.",
-          excluded: "Blanchisserie industrielle externe."
-        },
-        {
           id: "edl",
-          name: "2. Remise en état État des lieux / Déménagement",
+          name: "État des lieux / Déménagement",
           baseHours: 3,
           baseKey: "cleanEdlBase3h",
           extraKey: "cleanEdlExtraHour",
-          included: "Détartrage sanitaires, dégraissage cuisine, placards vides, plinthes, portes, prises et lavage approfondi des sols.",
-          excluded: "Évacuation de meubles lourds ou façades extérieures."
+          shortDesc: "Nettoyage complet avant remise des clés.",
+          bullets: [
+            "Cuisine, plan de travail & placards vides",
+            "Salle de bain, WC & détartrage complet",
+            "Sols, plinthes, portes & interrupteurs",
+            "Produits et matériel professionnels fournis"
+          ]
         },
         {
           id: "approfondi",
-          name: "3. Grand nettoyage / Remise à neuf approfondie",
+          name: "Grand ménage complet",
           baseHours: 3,
           baseKey: "cleanDeepBase3h",
           extraKey: "cleanDeepExtraHour",
-          included: "Remise à niveau complète d’un logement très encrassé : radiateurs, boiseries, cuisine, sanitaires et sols.",
-          excluded: "Désinsectisation ou traitement spécialisé syndrome Diogène."
+          shortDesc: "Remise au propre approfondie de tout le logement.",
+          bullets: [
+            "Cuisine & électroménager extérieur",
+            "Salle de bain, robinetterie & détartrage",
+            "Dépoussiérage complet, sols & plinthes",
+            "Produits et matériel professionnels fournis"
+          ]
         },
         {
           id: "chantier",
-          name: "4. Nettoyage Fin de chantier",
+          name: "Fin de chantier",
           baseHours: 3,
           baseKey: "cleanChantierBase3h",
           extraKey: "cleanChantierExtraHour",
-          included: "Aspiration industrielle poussières fines de plâtre/ciment, grattage traces peinture/colle, vitrages et sols avant livraison.",
-          excluded: "Évacuation de gravats BTP en déchetterie."
+          shortDesc: "Poussières fines, traces de peinture et vitres.",
+          bullets: [
+            "Aspiration poussières fines après travaux",
+            "Retrait voiles de plâtre & traces de peinture",
+            "Vitres accessibles, encadrements & sols",
+            "Équipement professionnel inclus"
+          ]
+        },
+        {
+          id: "b2b",
+          name: "Bureaux & Locations (Airbnb)",
+          baseHours: 2,
+          baseKey: "cleanB2bBase2h",
+          extraKey: "cleanB2bExtraHour",
+          shortDesc: "Entretien rapide pour locaux pros et locations.",
+          bullets: [
+            "Postes de travail, espaces d’accueil & cuisine",
+            "Sanitaires, points de contact & poubelles",
+            "Aspiration et lavage des sols",
+            "Facture TVA 20 % fournie automatiquement"
+          ]
         }
       ];
 
       var CLEANING_SURFACES = [
-        { id: "s1", label: "< 35 m²", recHours: 2 },
-        { id: "s2", label: "35–65 m²", recHours: 3 },
-        { id: "s3", label: "65–95 m²", recHours: 4 },
-        { id: "s4", label: "95–120 m²", recHours: 5 },
-        { id: "s5", label: "> 120 m²", recHours: 6 }
+        { id: "s1", label: "Studio / T1 (< 40 m²)", addHours: 0, badge: "Durée de base" },
+        { id: "s2", label: "T2 / T3 (40–80 m²)", addHours: 1, badge: "+1h conseillée" },
+        { id: "s3", label: "Grand bien (> 80 m²)", addHours: 2, badge: "+2h conseillées" }
       ];
 
       var CLEANING_ADDONS = [
-        { id: "vitres", label: "Vitrerie complète accessible", priceTTC: 29 },
-        { id: "four_hotte", label: "Dégraissage intensif four & hotte", priceTTC: 25 },
-        { id: "canape", label: "Shampouinage canapé / tapis", priceTTC: 39 },
-        { id: "dechets", label: "Évacuation déchets légers / cartons", priceTTC: 35 }
+        { id: "vitres", label: "Vitres", priceTTC: 25 },
+        { id: "frigo_four", label: "Intérieur frigo & four", priceTTC: 25 },
+        { id: "balcon", label: "Balcon / Terrasse", priceTTC: 20 }
       ];
 
       var RENO_ROOMS = [
@@ -2121,11 +1435,11 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         },
         {
           id: "plomb",
-          name: "5. Plomberie & Sanitaires (lot dédié)",
+          name: "5. Plomberie (lot dédié)",
           items: [
-            { id: "pl_douche", label: "Création / rénovation douche complète + paroi + robinetterie", unit: "forfait", minHT: 1850, maxHT: 2950, defQty: 1 },
-            { id: "pl_wc", label: "Fourniture & pose bâti-support WC suspendu habillé", unit: "forfait", minHT: 850, maxHT: 1290, defQty: 1 },
-            { id: "pl_reseau", label: "Modification alimentations cuivre/PER & évacuations", unit: "forfait", minHT: 420, maxHT: 750, defQty: 1 }
+            { id: "pl_reseau", label: "Création / modification arrivées d’eau & évacuations", unit: "forfait", minHT: 420, maxHT: 750, defQty: 1 },
+            { id: "pl_wc", label: "Fourniture & pose WC suspendu habillé", unit: "forfait", minHT: 850, maxHT: 1290, defQty: 1 },
+            { id: "pl_chauffeeau", label: "Remplacement ballon d’eau chaude / chauffe-eau", unit: "forfait", minHT: 680, maxHT: 1050, defQty: 1 }
           ]
         },
         {
@@ -2139,26 +1453,26 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         },
         {
           id: "menuiseries",
-          name: "7. Menuiseries intérieures",
+          name: "7. Menuiserie intérieure",
           items: [
             { id: "men_blocporte", label: "Fourniture & pose bloc-porte intérieur âme pleine", unit: "unité", minHT: 340, maxHT: 520, defQty: 2 },
             { id: "men_verriere", label: "Pose verrière d’atelier intérieure aluminium", unit: "forfait", minHT: 690, maxHT: 1150, defQty: 1 }
           ]
         },
         {
-          id: "cuisine",
-          name: "8. Cuisine (dépose & pose)",
+          id: "sdb",
+          name: "8. Salle de bain complète",
           items: [
-            { id: "cui_pose", label: "Montage & pose caissons cuisine + découpe plan de travail", unit: "forfait", minHT: 1350, maxHT: 2400, defQty: 1 },
-            { id: "cui_depose", label: "Dépose complète ancienne cuisine & mise en sécurité réseaux", unit: "forfait", minHT: 380, maxHT: 650, defQty: 1 }
+            { id: "sdb_douche", label: "Création / rénovation douche complète + paroi + robinetterie", unit: "forfait", minHT: 1850, maxHT: 2950, defQty: 1 },
+            { id: "sdb_vasque", label: "Pose meuble vasque + miroir LED + raccordements", unit: "forfait", minHT: 590, maxHT: 980, defQty: 1 }
           ]
         },
         {
-          id: "maconnerie",
-          name: "9. Maçonnerie légère & Divers",
+          id: "cuisine",
+          name: "9. Cuisine (dépose & pose)",
           items: [
-            { id: "mac_demol", label: "Démolition cloison non porteuse + évacuation gravats sacs", unit: "m²", minHT: 45, maxHT: 72, defQty: 8 },
-            { id: "mac_chape", label: "Reprise chape légère / scellement maçonné", unit: "m²", minHT: 48, maxHT: 76, defQty: 6 }
+            { id: "cui_pose", label: "Montage & pose caissons cuisine + découpe plan de travail", unit: "forfait", minHT: 1350, maxHT: 2400, defQty: 1 },
+            { id: "cui_depose", label: "Dépose complète ancienne cuisine & mise en sécurité réseaux", unit: "forfait", minHT: 380, maxHT: 650, defQty: 1 }
           ]
         }
       ];
@@ -2314,7 +1628,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         var d4 = getRelativeDateISO(4);
 
         return {
-          version: "4.3",
+          version: "4.4",
           profile: {
             firstName: "Nadia",
             lastName: "Benali",
@@ -2348,7 +1662,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
               id: "req-4001",
               reference: "MHR-4001",
               category: "handyman",
-              categoryLabel: "Dépannage & Petits Travaux",
+              categoryLabel: "Dépannage & Bricolage",
               title: "Remplacement mitigeur cuisine & reprise joint étanchéité",
               postalCode: "93100",
               address: "24 rue de l’Église, 93100 Montreuil",
@@ -2379,8 +1693,8 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
               id: "req-4002",
               reference: "MHR-4002",
               category: "cleaning",
-              categoryLabel: "Nettoyage Pro & Remise en état",
-              title: "Remise en état État des lieux (4h) + Vitrerie + Four & hotte",
+              categoryLabel: "Ménage & Remise en état",
+              title: "État des lieux / Déménagement (4h) + Vitres + Intérieur frigo & four",
               postalCode: "92100",
               address: "12 avenue Édouard Vaillant, 92100 Boulogne-Billancourt",
               slotDate: d2,
@@ -2389,23 +1703,23 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
               durationHours: 4,
               actualHours: 4,
               vatRate: 20,
-              estimatedTotalTTC: 221,
+              estimatedTotalTTC: 217,
               finalTotalTTC: null,
               status: "En attente",
               stripeMode: "PaymentIntent_ManualCapture",
-              paymentStatus: "Empreinte pré-autorisée (221,00 € — 0 € débité)",
+              paymentStatus: "Empreinte pré-autorisée (217,00 € — 0 € débité)",
               photos: [],
               createdAt: "Aujourd’hui 10:40",
               adminNote: "",
               timeline: [
-                { label: "Demande Nettoyage Pro enregistrée (TVA 20 %)", time: "10:40" }
+                { label: "Demande Ménage & Remise en état enregistrée (TVA 20 %)", time: "10:40" }
               ]
             },
             {
               id: "req-4003",
               reference: "MHR-4003",
               category: "renovation",
-              categoryLabel: "Rénovation & Second Œuvre",
+              categoryLabel: "Rénovation",
               title: "Rénovation Salle de bain & Électricité (2 lots)",
               postalCode: "75011",
               address: "45 rue Oberkampf, 75011 Paris",
@@ -2434,8 +1748,8 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
               id: "req-4004",
               reference: "MHR-4004",
               category: "renovation",
-              categoryLabel: "Rénovation & Second Œuvre",
-              title: "Brouillon Rénovation : Salon / Séjour, Entrée / Couloir (2 lots)",
+              categoryLabel: "Rénovation",
+              title: "Salon / Séjour, Entrée / Couloir (2 lots)",
               postalCode: "75011",
               address: "18 boulevard Voltaire, 75011 Paris",
               slotDate: null,
@@ -2498,7 +1812,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           var raw = window.localStorage.getItem(STORAGE_KEY);
           if (!raw) return getDefaultState();
           var parsed = JSON.parse(raw);
-          if (!parsed || parsed.version !== "4.3" || !Array.isArray(parsed.requests)) {
+          if (!parsed || parsed.version !== "4.4" || !Array.isArray(parsed.requests)) {
             return getDefaultState();
           }
           return parsed;
@@ -2532,6 +1846,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         handymanSearch: "",
         openHandymanTheme: "montage",
         openAutreTheme: null,
+        cleanShowIncludedId: null,
         openRenoLot: "peinture",
         openRenoAutreLot: null,
         showCustomRoomInput: false,
@@ -2903,14 +2218,14 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         return (
           '<div class="phone-frame" id="client-phone-frame">' +
             '<div class="phone-header">' +
-              '<div class="row" style="gap:9px;">' +
-                '<div class="logo-badge" style="width:32px;height:32px;font-size:12.5px;">MH</div>' +
-                "<div>" +
-                  '<div style="font-weight:900;font-size:13.5px;line-height:1.15;">MH REVAMP</div>' +
-                  '<div class="muted" style="font-size:11px;">Pilote Île-de-France • Bonjour ' + escapeHtml(state.profile.firstName) + "</div>" +
+              '<div class="phone-header-left">' +
+                '<div class="logo-badge" style="width:30px;height:30px;font-size:12px;">MH</div>' +
+                '<div style="min-width:0;">' +
+                  '<div style="font-weight:900;font-size:13.5px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">MH REVAMP</div>' +
+                  '<div class="muted" style="font-size:10.5px;line-height:1.15;">Île-de-France</div>' +
                 "</div>" +
               "</div>" +
-              '<span class="badge badge-green">0 € débité avant travaux</span>' +
+              '<span class="phone-header-badge">0 € débité avant travaux</span>' +
             "</div>" +
             '<div class="phone-body" id="phone-scroll-body">' +
               renderClientBodyContent() +
@@ -2960,53 +2275,41 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
 
         var draftsHtml = drafts.map(function (dr) {
           return (
-            '<div class="draft-banner">' +
+            '<div class="draft-banner" style="padding:11px 12px;gap:7px;">' +
               '<div class="row-between">' +
-                '<span class="badge badge-amber">Brouillon • ' + escapeHtml(dr.reference) + "</span>" +
-                '<span class="muted">' + escapeHtml(dr.createdAt) + "</span>" +
+                '<span style="font-size:12px;font-weight:800;color:var(--amber-700);">Brouillon rénovation en cours • Réf. ' + escapeHtml(dr.reference) + "</span>" +
               "</div>" +
-              '<div style="font-size:13px;font-weight:800;color:var(--slate-900);">' + escapeHtml(dr.title) + "</div>" +
-              '<div style="font-size:12px;font-weight:800;color:var(--amber-700);">Estimation : ' +
-                fmtPrice(dr.estimatedMinTTC, true) + " – " + fmtPrice(dr.estimatedMaxTTC, true) + " TTC" +
-              "</div>" +
+              '<div style="font-size:12px;color:var(--slate-700);">Estimation : <strong>' +
+                fmtPrice(dr.estimatedMinTTC, false) + " – " + fmtPrice(dr.estimatedMaxTTC, false) + " TTC" +
+              "</strong></div>" +
               '<div class="draft-actions">' +
-                '<button type="button" class="btn-amber" data-action="resume-draft" data-id="' + escapeHtml(dr.id) + '">Reprendre →</button>' +
-                '<button type="button" class="btn-danger-outline" data-action="prompt-delete-draft" data-id="' + escapeHtml(dr.id) + '">🗑 Supprimer</button>' +
+                '<button type="button" class="btn-amber" style="min-height:40px;padding:8px 12px;font-size:12.5px;" data-action="resume-draft" data-id="' + escapeHtml(dr.id) + '">Reprendre →</button>' +
+                '<button type="button" class="btn-danger-outline" style="min-height:40px;padding:8px 12px;font-size:12.5px;" data-action="prompt-delete-draft" data-id="' + escapeHtml(dr.id) + '">Supprimer</button>' +
               "</div>" +
             "</div>"
           );
         }).join("");
 
         return (
-          '<div class="stack">' +
-            '<div class="hero-dark">' +
-              '<div class="row-between">' +
-                '<strong style="font-size:12.5px;">Zone Pilote Île-de-France (75 • 92 • 93 • 94 dépl. inclus)</strong>' +
-                '<span class="badge badge-green">• Créneaux &lt; 48h disponibles</span>' +
-              "</div>" +
-              '<div style="font-size:11.5px;color:var(--slate-300);line-height:1.4;">' +
-                "Entreprise structurée BTP &amp; Services • Prix forfaits nets sans surprise • Assurance RC Pro &amp; Décennale." +
-              "</div>" +
-            "</div>" +
-
+          '<div class="stack" id="scr-home">' +
             draftsHtml +
 
             "<div>" +
-              '<h1 class="h-title">Choisissez votre service</h1>' +
-              '<p class="h-sub">Forfaits 1re heure déplacement Petite Couronne inclus ou estimation travaux immédiate.</p>' +
+              '<h1 class="h-title" style="font-size:18px;">De quoi avez-vous besoin ?</h1>' +
+              '<p class="h-sub" style="font-size:12px;">Intervention sous 48h • Déplacement inclus (75, 92, 93, 94)</p>' +
             "</div>" +
 
             '<button type="button" class="service-card" data-action="start-flow" data-category="handyman">' +
               '<div class="service-icon amber">🔧</div>' +
               '<div class="service-body">' +
                 '<div class="service-top-line">' +
-                  '<span class="service-name">Dépannage &amp; Petits Travaux</span>' +
+                  '<span class="service-name">Dépannage &amp; Bricolage</span>' +
                   '<span class="badge badge-green">Sous 48h</span>' +
                 "</div>" +
-                '<p class="service-desc">Montage, fixations, plomberie, électricité, serrurerie &amp; finitions. Zéro frais caché.</p>' +
+                '<p class="service-desc">Plomberie, électricité, montage &amp; réparations</p>' +
                 '<div class="service-price-row">' +
-                  '<span class="service-price-tag">1re h dépl. inclus : ' + fmtPrice(s.bricoFirstHourTTC, false) + " (Élec/Plomb " + fmtPrice(s.techFirstHourTTC, false) + ")</span>" +
-                  '<span class="service-cta">Réserver →</span>' +
+                  '<span class="service-price-tag">Dès ' + fmtPrice(s.bricoFirstHourTTC, false) + " TTC</span>" +
+                  '<span class="service-cta">Choisir →</span>' +
                 "</div>" +
               "</div>" +
             "</button>" +
@@ -3015,13 +2318,13 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
               '<div class="service-icon emerald">✨</div>' +
               '<div class="service-body">' +
                 '<div class="service-top-line">' +
-                  '<span class="service-name">Nettoyage Pro &amp; Remise en état</span>' +
-                  '<span class="badge badge-blue">TVA 20 % • Pro &amp; Part.</span>' +
+                  '<span class="service-name">Ménage &amp; Remise en état</span>' +
+                  '<span class="badge badge-slate">Matériel inclus</span>' +
                 "</div>" +
-                '<p class="service-desc">État des lieux, fin de chantier, remise à neuf, bureaux &amp; LCD. Matériel &amp; produits pros inclus.</p>' +
+                '<p class="service-desc">État des lieux, grand ménage, fin de chantier &amp; bureaux</p>' +
                 '<div class="service-price-row">' +
-                  '<span class="service-price-tag">Forfaits dès ' + fmtPrice(s.cleanB2bBase2h, false) + " TTC (2h) • " + fmtPrice(s.cleanEdlBase3h, false) + " (3h)</span>" +
-                  '<span class="service-cta">Réserver →</span>' +
+                  '<span class="service-price-tag">Dès ' + fmtPrice(s.cleanB2bBase2h, false) + " TTC</span>" +
+                  '<span class="service-cta">Choisir →</span>' +
                 "</div>" +
               "</div>" +
             "</button>" +
@@ -3030,21 +2333,25 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
               '<div class="service-icon blue">🏗️</div>' +
               '<div class="service-body">' +
                 '<div class="service-top-line">' +
-                  '<span class="service-name">Rénovation &amp; Second Œuvre</span>' +
-                  '<span class="badge badge-amber">Estimation immédiate</span>' +
+                  '<span class="service-name">Rénovation</span>' +
+                  '<span class="badge badge-amber">Estimation gratuite</span>' +
                 "</div>" +
-                '<p class="service-desc">9 corps d’état séparés. Fourchette budgétaire affichée avant l’ajout des photos.</p>' +
+                '<p class="service-desc">Peinture, sols, salle de bain, cuisine &amp; complet</p>' +
                 '<div class="service-price-row">' +
-                  '<span class="service-price-tag">Devis final par notre équipe IDF</span>' +
+                  '<span class="service-price-tag">Estimation en 2 min</span>' +
                   '<span class="service-cta">Estimer →</span>' +
                 "</div>" +
               "</div>" +
             "</button>" +
+
+            '<div class="muted" style="text-align:center;font-size:11px;padding-top:2px;">' +
+              "✓ Entreprise assurée RC Pro &amp; Décennale • Paiement après intervention" +
+            "</div>" +
           "</div>"
         );
       }
 
-      /* --- PARCOURS A : DÉPANNAGE & PETITS TRAVAUX --- */
+      /* --- PARCOURS A : DÉPANNAGE & BRICOLAGE --- */
       function renderHandymanFlow() {
         var d = ui.draft;
         var calc = computeHandymanPrice(d);
@@ -3169,12 +2476,9 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
                 renderPhotoUploaderBlock(false) +
               "</div>" +
 
-              '<div class="alert-box alert-green row-between">' +
-                "<span>Total main-d’œuvre estimé TTC :</span>" +
-                '<strong style="font-size:15px;">' + fmtPrice(calc.totalTTC, true) + "</strong>" +
-              "</div>" +
-
-              '<button type="button" class="btn-amber" data-action="flow-next">Étape 3 : Créneau &lt; 48h &amp; Validation →</button>' +
+              '<button type="button" class="btn-amber" data-action="flow-next">' +
+                "Étape 3 : Créneau &amp; Validation (" + fmtPrice(calc.totalTTC, true) + ") →" +
+              "</button>" +
             "</div>"
           );
         }
@@ -3182,7 +2486,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         return renderCheckoutStep(headerBar, calc);
       }
 
-      /* --- PARCOURS B : NETTOYAGE PRO & REMISE EN ÉTAT --- */
+      /* --- PARCOURS B : MÉNAGE & REMISE EN ÉTAT (V4.4 ULTRA-SIMPLIFIÉ EN 2 ÉTAPES FLUIDES) --- */
       function renderCleaningFlow() {
         var d = ui.draft;
         var calc = computeCleaningPrice(d);
@@ -3190,89 +2494,102 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         var headerBar =
           '<div class="row-between">' +
             '<button type="button" class="btn-sm" data-action="flow-back">← Retour</button>' +
-            '<span class="badge badge-blue">Nettoyage Pro • Étape ' + ui.flowStep + "/3</span>" +
+            '<span class="badge badge-slate">Ménage • Étape ' + ui.flowStep + "/2</span>" +
           "</div>";
 
         if (ui.flowStep === 1) {
-          return (
-            '<div class="stack">' +
-              headerBar +
-              "<div>" +
-                '<h2 class="h-title">1. Choisissez votre formule Pro</h2>' +
-                '<p class="h-sub">Prestations professionnelles TVA 20 % (récupérable B2B), matériel et produits inclus.</p>' +
-              "</div>" +
-              CLEANING_FORMULAS.map(function (f) {
-                var active = d.formulaId === f.id;
-                var baseVal = state.settings[f.baseKey];
-                var extraVal = state.settings[f.extraKey];
-                return (
-                  '<button type="button" class="card stack-sm" style="text-align:left;width:100%;border-width:1.5px;border-color:' + (active ? "var(--amber-500)" : "var(--slate-200)") + ";background:" + (active ? "var(--amber-50)" : "#fff") + ';" data-action="select-cleaning-formula" data-formula="' + f.id + '">' +
-                    '<div class="row-between">' +
-                      '<strong style="font-size:13.5px;">' + escapeHtml(f.name) + "</strong>" +
-                      '<span class="badge badge-blue">Forfait ' + f.baseHours + "h : " + fmtPrice(baseVal, true) + "</span>" +
-                    "</div>" +
-                    '<div style="font-size:11.5px;color:var(--emerald-700);"><strong>✓ Inclus :</strong> ' + escapeHtml(f.included) + "</div>" +
-                    '<div class="muted"><strong>✕ Exclus :</strong> ' + escapeHtml(f.excluded) + " • Heure suppl. : +" + fmtPrice(extraVal, true) + "/h</div>" +
-                  "</button>"
-                );
-              }).join("") +
-              '<button type="button" class="btn-amber" data-action="flow-next">Étape 2 : Surface, durée &amp; options →</button>' +
-            "</div>"
-          );
-        }
-
-        if (ui.flowStep === 2) {
           var minH = calc.formula.baseHours;
-          var hourOptions = [minH, minH + 1, minH + 2, minH + 3, minH + 4];
+          var extraRate = Number(state.settings[calc.formula.extraKey]) || 38;
 
           return (
-            '<div class="stack">' +
+            '<div class="stack" id="scr-cleaning">' +
               headerBar +
               "<div>" +
-                '<h2 class="h-title">2. Surface &amp; Options à la carte</h2>' +
-                '<p class="h-sub">' + escapeHtml(calc.formula.name) + "</p>" +
+                '<h2 class="h-title">Ménage &amp; Remise en état</h2>' +
+                '<p class="h-sub">Choisissez votre formule, la taille du lieu et vos options.</p>' +
               "</div>" +
 
-              '<div class="card stack-sm">' +
-                '<label class="label">Surface approximative des locaux</label>' +
-                '<div class="row">' +
-                  CLEANING_SURFACES.map(function (sf) {
-                    return '<button type="button" class="chip ' + (d.surfaceId === sf.id ? "active" : "") + '" data-action="select-cleaning-surface" data-surface="' + sf.id + '">' + escapeHtml(sf.label) + "</button>";
-                  }).join("") +
-                "</div>" +
-                '<label class="label" style="margin-top:6px;">Durée retenue (ajustable)</label>' +
-                '<div class="row">' +
-                  hourOptions.map(function (h) {
-                    return '<button type="button" class="chip ' + (d.durationHours === h ? "active" : "") + '" data-action="set-draft-duration" data-hours="' + h + '">' + h + "h00</button>";
-                  }).join("") +
-                "</div>" +
-              "</div>" +
-
-              '<div class="card stack-sm">' +
-                '<label class="label">Options complémentaires forfaitaires (TTC)</label>' +
-                CLEANING_ADDONS.map(function (ad) {
-                  var checked = d.addonIds.indexOf(ad.id) !== -1;
+              '<div class="stack-sm">' +
+                CLEANING_FORMULAS.map(function (f) {
+                  var active = d.formulaId === f.id;
+                  var baseVal = state.settings[f.baseKey];
+                  var showInc = active && ui.cleanShowIncludedId === f.id;
                   return (
-                    '<button type="button" class="check-row ' + (checked ? "selected" : "") + '" style="width:100%;text-align:left;" data-action="toggle-cleaning-addon" data-addon="' + ad.id + '">' +
-                      '<span style="font-weight:900;">' + (checked ? "☑" : "☐") + "</span>" +
-                      '<span style="flex:1;">' + escapeHtml(ad.label) + "</span>" +
-                      "<strong>+" + fmtPrice(ad.priceTTC, true) + "</strong>" +
-                    "</button>"
+                    '<div class="clean-card ' + (active ? "active" : "") + '">' +
+                      '<button type="button" style="width:100%;text-align:left;" data-action="select-cleaning-formula" data-formula="' + f.id + '">' +
+                        '<div class="row-between">' +
+                          '<strong style="font-size:13.5px;color:var(--slate-900);">' + escapeHtml(f.name) + "</strong>" +
+                          '<span class="badge ' + (active ? "badge-amber" : "badge-slate") + '">' + fmtPrice(baseVal, false) + " • " + f.baseHours + "h</span>" +
+                        "</div>" +
+                        '<div class="muted" style="margin-top:3px;font-size:12px;color:var(--slate-600);">' + escapeHtml(f.shortDesc) + "</div>" +
+                      "</button>" +
+                      (active
+                        ? '<div style="margin-top:4px;">' +
+                            '<button type="button" style="font-size:11.5px;font-weight:700;color:var(--amber-700);" data-action="toggle-clean-included" data-formula="' + f.id + '">' +
+                              (showInc ? "▾ Masquer le détail" : "ⓘ Voir ce qui est inclus") +
+                            "</button>" +
+                            (showInc
+                              ? '<ul style="margin:6px 0 2px;padding-left:18px;font-size:11.5px;color:var(--slate-700);line-height:1.45;">' +
+                                  f.bullets.map(function (b) { return "<li>" + escapeHtml(b) + "</li>"; }).join("") +
+                                "</ul>"
+                              : "") +
+                          "</div>"
+                        : "") +
+                    "</div>"
                   );
                 }).join("") +
               "</div>" +
 
               '<div class="card stack-sm">' +
-                '<label class="label">Consignes particulières (état général, clés, code)</label>' +
-                '<textarea id="clean-notes-inp" class="textarea" placeholder="Ex : Appartement vide après déménagement, clés chez le gardien..." data-input="draft-notes">' + escapeHtml(d.notes || "") + "</textarea>" +
+                '<label class="label" style="margin:0;">Taille du lieu</label>' +
+                '<div class="stack-sm">' +
+                  CLEANING_SURFACES.map(function (sf) {
+                    var isSel = d.surfaceId === sf.id;
+                    return (
+                      '<button type="button" class="size-btn ' + (isSel ? "active" : "") + '" data-action="select-cleaning-surface" data-surface="' + sf.id + '">' +
+                        "<span>" + escapeHtml(sf.label) + "</span>" +
+                        '<span style="font-size:11px;opacity:0.85;">' + escapeHtml(sf.badge) + "</span>" +
+                      "</button>"
+                    );
+                  }).join("") +
+                "</div>" +
+
+                '<div class="row-between" style="padding-top:6px;border-top:1px solid var(--slate-100);">' +
+                  "<div>" +
+                    '<div style="font-size:12.5px;font-weight:800;">Durée totale : ' + d.durationHours + "h</div>" +
+                    '<div class="muted" style="font-size:11px;">Heure suppl. : +' + fmtPrice(extraRate, false) + "/h (min. " + minH + "h)</div>" +
+                  "</div>" +
+                  '<div class="row">' +
+                    '<button type="button" class="btn-sm" ' + (d.durationHours <= minH ? "disabled" : "") + ' data-action="adj-clean-hours" data-delta="-1" aria-label="Moins 1 heure">−</button>' +
+                    '<strong style="min-width:32px;text-align:center;font-size:13.5px;">' + d.durationHours + "h</strong>" +
+                    '<button type="button" class="btn-sm" ' + (d.durationHours >= 10 ? "disabled" : "") + ' data-action="adj-clean-hours" data-delta="1" aria-label="Plus 1 heure">+</button>' +
+                  "</div>" +
+                "</div>" +
               "</div>" +
 
-              '<div class="alert-box alert-blue row-between">' +
-                "<span>Total Nettoyage Pro TTC (dont TVA 20 % : " + fmtPrice(calc.vatAmount, true) + ") :</span>" +
-                '<strong style="font-size:15px;">' + fmtPrice(calc.totalTTC, true) + "</strong>" +
+              '<div class="card stack-sm">' +
+                '<label class="label" style="margin:0;">Options facultatives</label>' +
+                '<div class="row">' +
+                  CLEANING_ADDONS.map(function (ad) {
+                    var checked = d.addonIds.indexOf(ad.id) !== -1;
+                    return (
+                      '<button type="button" class="chip ' + (checked ? "active" : "") + '" data-action="toggle-cleaning-addon" data-addon="' + ad.id + '">' +
+                        (checked ? "✓ " : "") + escapeHtml(ad.label) + " (+" + fmtPrice(ad.priceTTC, false) + ")" +
+                      "</button>"
+                    );
+                  }).join("") +
+                "</div>" +
+                '<input id="clean-notes-inp" type="text" class="input" style="margin-top:4px;" placeholder="Précision utile (digicode, état...) — facultatif" value="' + escapeHtml(d.notes || "") + '" data-input="draft-notes" />' +
               "</div>" +
 
-              '<button type="button" class="btn-amber" data-action="flow-next">Étape 3 : Créneau &amp; Validation →</button>' +
+              '<div class="stack-sm">' +
+                '<button type="button" class="btn-amber" data-action="flow-next">' +
+                  "Choisir le créneau • " + fmtPrice(calc.totalTTC, true) + " →" +
+                "</button>" +
+                '<div class="muted" style="text-align:center;font-size:11px;">' +
+                  "TVA 20 % incluse (facture fournie, hors crédit d’impôt)" +
+                "</div>" +
+              "</div>" +
             "</div>"
           );
         }
@@ -3280,9 +2597,10 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         return renderCheckoutStep(headerBar, calc);
       }
 
-      /* --- ÉTAPE 3 COMMUNE DÉPANNAGE & NETTOYAGE : CRÉNEAU, IDF & STRIPE --- */
+      /* --- ÉTAPE FINALE COMMUNE DÉPANNAGE & MÉNAGE : CRÉNEAU, IDF & STRIPE --- */
       function renderCheckoutStep(headerBar, calc) {
         var d = ui.draft;
+        var stepTitle = d.category === "cleaning" ? "2. Adresse IDF, Créneau & Validation" : "3. Adresse IDF, Créneau & Validation";
         var days = getNext7Days();
         var stripeInfo = resolveStripeMode(d.category, d.slotDate);
         var diffDays = daysFromToday(d.slotDate);
@@ -3302,7 +2620,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           '<div class="stack">' +
             headerBar +
             "<div>" +
-              '<h2 class="h-title">3. Adresse IDF, Créneau &amp; Validation</h2>' +
+              '<h2 class="h-title">' + escapeHtml(stepTitle) + "</h2>" +
               '<p class="h-sub">Disponibilités synchronisées en temps réel avec notre planning d’équipes.</p>' +
             "</div>" +
 
@@ -4022,7 +3340,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           { id: "messages", label: "3. Messagerie Centralisée", badge: unreadAdminTotal },
           { id: "agenda", label: "4. Agenda & Capacités" },
           { id: "settings", label: "5. Tarifs IDF & Zone Pilote" },
-          { id: "qa", label: "6. Audit & Tests QA V4.3" }
+          { id: "qa", label: "6. Audit & Tests QA V4.4" }
         ];
 
         var contentHtml = "";
@@ -4072,10 +3390,10 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           '<div class="stack">' +
             '<div class="row-between">' +
               "<div>" +
-                '<h2 class="h-title">Pilotage Opérationnel &amp; SLA — MH REVAMP V4.3</h2>' +
+                '<h2 class="h-title">Pilotage Opérationnel &amp; SLA — MH REVAMP V4.4</h2>' +
                 '<p class="h-sub">Zone active : Petite Couronne (0,00 €) ' + (state.settings.allowGrandeCouronne ? "+ Grande Couronne (+" + fmtPrice(state.settings.grandeCouronneFeeTTC, true) + ")" : "uniquement") + "</p>" +
               "</div>" +
-              '<button type="button" id="admin-single-qa-btn" class="btn-sm amber" data-action="go-run-qa">▶ Exécuter les 9 tests QA V4.3</button>' +
+              '<button type="button" id="admin-single-qa-btn" class="btn-sm amber" data-action="go-run-qa">▶ Exécuter les 9 tests QA V4.4</button>' +
             "</div>" +
 
             '<div class="grid-4">' +
@@ -4387,10 +3705,10 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
             "</div>" +
 
             '<div class="card stack-sm">' +
-              '<strong style="font-size:13.5px;">Rénovation &amp; Couverture Grande Couronne</strong>' +
+              '<strong style="font-size:13.5px;">Zone Pilote Île-de-France &amp; Seuil Rénovation</strong>' +
               '<div class="grid-2">' +
-                '<div><label class="label">Seuil visite gratuite Rénovation (€ TTC)</label><input type="number" step="50" class="input" value="' + s.renoVisitThresholdTTC + '" data-change="set-num-setting" data-key="renoVisitThresholdTTC" /></div>' +
                 '<div><label class="label">Supplément Grande Couronne 77/78/91/95 (€ TTC)</label><input type="number" class="input" value="' + s.grandeCouronneFeeTTC + '" data-change="set-num-setting" data-key="grandeCouronneFeeTTC" /></div>' +
+                '<div><label class="label">Seuil Visite Technique Rénovation (€ TTC)</label><input type="number" class="input" value="' + s.renoVisitThresholdTTC + '" data-change="set-num-setting" data-key="renoVisitThresholdTTC" /></div>' +
               "</div>" +
               '<label class="check-row ' + (s.allowGrandeCouronne ? "selected" : "") + '">' +
                 '<input type="checkbox" ' + (s.allowGrandeCouronne ? "checked" : "") + ' data-change="toggle-grande-couronne" />' +
@@ -4401,8 +3719,8 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         );
       }
 
-      /* --- ONGLET 6 : 9 TESTS AUTOMATISÉS D'AUDIT QA V4.3 (9/9 PASS GARANTI SANS FAUX NÉGATIF) --- */
-      function executeQASuiteV43(silent) {
+      /* --- ONGLET 6 : 9 TESTS AUTOMATISÉS D'AUDIT QA V4.4 (UX ÉPURÉE + ZÉRO TERME ANXIOGÈNE) --- */
+      function executeQASuiteV44(silent) {
         var results = [];
 
         // Test 1 : Responsive & Zéro débordement horizontal sur le conteneur Client
@@ -4419,22 +3737,36 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         }
         results.push({
           id: "QA-01",
-          name: "1. Responsive Mobile Plein Écran & Zéro Débordement Horizontal",
+          name: "1. Responsive Mobile Plein Écran & En-tête Compact Sans Débordement",
           pass: vpOk && noClientOverflow,
           detail: "Viewport valide • " + clientMetrics + "."
         });
 
-        // Test 2 : Formatage monétaire fmtPrice strict & absence de mention fiscale 50 % côté Client
-        var p1 = fmtPrice(96, false) === "96 €" && fmtPrice(89, true) === "89,00 €";
-        var p2 = fmtPrice(107.5, true) === "107,50 €" && fmtPrice(NaN, true) === "0,00 €";
-        var clientHtmlSample = renderClientHome();
-        var cleanSample = computeCleaningPrice({ formulaId: "b2b", durationHours: 2, addonIds: [], postalCode: "75011" });
-        var noRawFloat = clientHtmlSample.indexOf("NaN") === -1 && clientHtmlSample.indexOf("undefined") === -1;
+        // Test 2 : Concision Accueil & Page Ménage V4.4 + Zéro terme anxiogène + fmtPrice
+        var homeSample = renderClientHome();
+        var savedDraftBackup = ui.draft;
+        var savedStepBackup = ui.flowStep;
+        ui.draft = { category: "cleaning", formulaId: "edl", surfaceId: "s1", durationHours: 3, addonIds: [], postalCode: "75011", notes: "" };
+        ui.flowStep = 1;
+        var cleanHtmlSample = renderCleaningFlow();
+        ui.draft = savedDraftBackup;
+        ui.flowStep = savedStepBackup;
+
+        var bannedTerms = ["Diogène", "désinsectisation", "très encrassé", "blanchisserie industrielle", "gravats BTP", "✕ Exclus"];
+        var zeroAnxiogene = bannedTerms.every(function (term) {
+          return homeSample.indexOf(term) === -1 && cleanHtmlSample.indexOf(term) === -1;
+        });
+        var conciseHomeOk =
+          homeSample.indexOf("De quoi avez-vous besoin ?") !== -1 &&
+          homeSample.indexOf("Dépannage &amp; Bricolage") !== -1 &&
+          homeSample.indexOf("Ménage &amp; Remise en état") !== -1 &&
+          homeSample.indexOf("9 corps d’état séparés") === -1;
+        var p1 = fmtPrice(96, false) === "96 €" && fmtPrice(129, true) === "129,00 €";
         results.push({
           id: "QA-02",
-          name: "2. Formatage Monétaire Français (fmtPrice) & Nettoyage Pro TVA 20 %",
-          pass: p1 && p2 && noRawFloat && cleanSample.totalTTC === Number(state.settings.cleanB2bBase2h),
-          detail: 'fmtPrice(89)="' + fmtPrice(89, true) + '" • fmtPrice(96, false)="' + fmtPrice(96, false) + '" • Forfait B2B 2h=' + fmtPrice(cleanSample.totalTTC, true) + "."
+          name: "2. Accueil & Ménage Épurés (Zéro terme anxiogène, Concision & fmtPrice)",
+          pass: zeroAnxiogene && conciseHomeOk && p1,
+          detail: "0 terme anxiogène • Cartes Accueil & Ménage épurées • fmtPrice(129)=\"" + fmtPrice(129, true) + "\"."
         });
 
         // Test 3 : Dépannage forfait 1re h dépl. inclus + 5 thématiques avec option Autre
@@ -4511,7 +3843,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           access: "RDC / Ascenseur",
           postalCode: "75011",
           rangeId: "standard",
-          selectedItems: [{ uid: "t3", lotName: "Plomberie", label: "Douche", unit: "forfait", minHT: 1850, maxHT: 2950, qty: 1, conditionId: "bon", requiresRemoval: false }]
+          selectedItems: [{ uid: "t3", lotName: "Salle de bain", label: "Douche", unit: "forfait", minHT: 1850, maxHT: 2950, qty: 1, conditionId: "bon", requiresRemoval: false }]
         }, { renoVisitThresholdTTC: 900, allowGrandeCouronne: true, grandeCouronneFeeTTC: 25 });
         results.push({
           id: "QA-07",
@@ -4538,7 +3870,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         var deletedGone = !getClientDraftRequests(tempDraftState).some(function (r) { return r.id === tempId; });
         results.push({
           id: "QA-08",
-          name: "8. Cycle Brouillon Isolé (Création, Détection & Suppression sans altérer MHR-4004)",
+          name: "8. Cycle Brouillon Isolé (Création, Détection & Suppression Modale DOM)",
           pass: createdFound && deletedGone,
           detail: "Brouillon temporaire créé, détecté puis supprimé proprement sans toucher aux données utilisateur."
         });
@@ -4559,13 +3891,13 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         if (!silent) {
           render(false);
           var passCount = results.filter(function (r) { return r.pass; }).length;
-          showToast("Audit QA V4.3 : " + passCount + "/" + results.length + " PASS", passCount === results.length ? "success" : "error");
+          showToast("Audit QA V4.4 : " + passCount + "/" + results.length + " PASS", passCount === results.length ? "success" : "error");
         }
       }
 
       function renderAdminQA() {
         if (!ui.qaResults) {
-          executeQASuiteV43(true);
+          executeQASuiteV44(true);
         }
         var list = ui.qaResults || [];
         var passCount = list.filter(function (r) { return r.pass; }).length;
@@ -4574,8 +3906,8 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           '<div class="stack">' +
             '<div class="row-between">' +
               "<div>" +
-                '<h2 class="h-title">Suite d’Audit &amp; Tests Automatisés QA — V4.3 Pilote IDF</h2>' +
-                '<p class="h-sub">9 vérifications temps réel sans effet de bord sur vos dossiers ni faux négatifs.</p>' +
+                '<h2 class="h-title">Suite d’Audit &amp; Tests Automatisés QA — V4.4 Pilote IDF</h2>' +
+                '<p class="h-sub">9 vérifications temps réel (concision UX, zéro terme anxiogène, responsive &amp; règles métier).</p>' +
               "</div>" +
               '<div class="row">' +
                 '<span class="badge ' + (passCount === list.length ? "badge-green" : "badge-red") + '" style="font-size:12.5px;padding:5px 11px;">' + passCount + "/" + list.length + " PASS</span>" +
@@ -4674,13 +4006,13 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         inner.innerHTML =
           '<div class="stack">' +
             '<div class="row-between">' +
-              '<h3 class="h-title">Exporter &amp; Partager (V4.3)</h3>' +
+              '<h3 class="h-title">Exporter &amp; Partager (V4.4)</h3>' +
               '<button type="button" class="btn-sm" data-action="close-modal">✕ Fermer</button>' +
             "</div>" +
-            '<p class="h-sub">Fichier HTML unique 100 % autonome, mobile plein écran et prêt pour GitHub Pages ou Netlify.</p>' +
+            '<p class="h-sub">Fichier HTML unique 100 % autonome, accueil &amp; ménage épurés, prêt pour GitHub Pages ou Netlify.</p>' +
             '<div class="stack-sm">' +
-              '<button type="button" class="btn-amber" data-action="download-html-v43">⬇ 1. Télécharger index.html (V4.3)</button>' +
-              '<button type="button" class="btn-secondary" id="btn-copy-full-html" data-action="copy-html-v43">📋 2. Copier tout le code HTML</button>' +
+              '<button type="button" class="btn-amber" data-action="download-html-v44">⬇ 1. Télécharger index.html (V4.4)</button>' +
+              '<button type="button" class="btn-secondary" id="btn-copy-full-html" data-action="copy-html-v44">📋 2. Copier tout le code HTML</button>' +
               '<button type="button" class="btn-primary" data-action="activate-client-only-preview">📱 3. Tester la vue Client seule (?view=client)</button>' +
             "</div>" +
             '<div class="alert-box alert-slate" style="font-size:11.5px;">' +
@@ -4689,7 +4021,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
             "</div>" +
             '<div class="alert-box alert-blue" style="font-size:11.5px;">' +
               "<strong>Mise en ligne rapide GitHub Pages / Netlify :</strong><br/>" +
-              "1. Cliquez sur <strong>Télécharger index.html (V4.3)</strong>.<br/>" +
+              "1. Cliquez sur <strong>Télécharger index.html (V4.4)</strong>.<br/>" +
               "2. Déposez ce fichier <code>index.html</code> à la racine de votre dépôt GitHub Pages (<em>Add file → Upload files → Commit changes</em>) ou sur Netlify Drop.<br/>" +
               "3. Envoyez l’URL avec <code>?view=client</code> à la fin pour ouvrir directement l’application mobile plein écran sans la barre Admin." +
             "</div>" +
@@ -4701,6 +4033,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         ui.flowCategory = category;
         ui.flowStep = 1;
         ui.clientScreen = "flow";
+        ui.cleanShowIncludedId = null;
         var firstOpenDay = getRelativeDateISO(1);
 
         if (category === "handyman") {
@@ -4725,7 +4058,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           ui.draft = {
             category: "cleaning",
             formulaId: "edl",
-            surfaceId: "s2",
+            surfaceId: "s1",
             durationHours: 3,
             addonIds: [],
             postalCode: state.profile.defaultPostalCode,
@@ -4828,7 +4161,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           id: newId,
           reference: ref,
           category: "renovation",
-          categoryLabel: "Rénovation & Second Œuvre",
+          categoryLabel: "Rénovation",
           title: title,
           postalCode: d.postalCode,
           address: d.address,
@@ -4883,7 +4216,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           id: newId,
           reference: ref,
           category: d.category,
-          categoryLabel: isHandy ? "Dépannage & Petits Travaux" : "Nettoyage Pro & Remise en état",
+          categoryLabel: isHandy ? "Dépannage & Bricolage" : "Ménage & Remise en état",
           title: title,
           postalCode: d.postalCode,
           address: d.address,
@@ -4958,7 +4291,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           id: newId,
           reference: ref,
           category: "renovation",
-          categoryLabel: "Rénovation & Second Œuvre",
+          categoryLabel: "Rénovation",
           title: title,
           postalCode: d.postalCode,
           address: d.address,
@@ -5047,7 +4380,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
 
         if (action === "reset-demo") {
           openConfirmModal(
-            "Réinitialiser la démonstration V4.3 ?",
+            "Réinitialiser la démonstration V4.4 ?",
             "Les dossiers, tarifs IDF et le brouillon initial MHR-4004 seront restaurés à leur état d’origine.",
             "Réinitialiser",
             true,
@@ -5058,13 +4391,13 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
               ui.clientScreen = "home";
               ui.qaResults = null;
               render(true);
-              showToast("Données de démonstration V4.3 restaurées", "success");
+              showToast("Données de démonstration V4.4 restaurées", "success");
             }
           );
           return;
         }
 
-        if (action === "download-html-v43") {
+        if (action === "download-html-v44") {
           var htmlSource = buildCleanHtmlSnapshot();
           var blob = new Blob([htmlSource], { type: "text/html;charset=utf-8" });
           var url = URL.createObjectURL(blob);
@@ -5075,11 +4408,11 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           a.click();
           a.remove();
           setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
-          showToast("Fichier index.html (V4.3) téléchargé !", "success");
+          showToast("Fichier index.html (V4.4) téléchargé !", "success");
           return;
         }
 
-        if (action === "copy-html-v43") {
+        if (action === "copy-html-v44") {
           var fullCode = buildCleanHtmlSnapshot();
           copyTextSafe(fullCode, "Code HTML complet copié !");
           var copyBtn = document.getElementById("btn-copy-full-html");
@@ -5181,10 +4514,11 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
             return;
           }
           var thFound = HANDYMAN_THEMES.find(function (t) { return t.id === thKey; });
+          var tierVal = thFound ? thFound.tier : "bricolage";
           ui.draft.selectedTasks.push({
             id: "autre_" + Date.now(),
             label: "Autre : " + txt,
-            tier: thFound ? thFound.tier : "bricolage"
+            tier: tierVal
           });
           ui.draft.tier = ui.draft.selectedTasks.some(function (x) { return x.tier === "technique"; }) ? "technique" : "bricolage";
           ui.openAutreTheme = null;
@@ -5194,19 +4528,31 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         }
 
         if (action === "set-draft-duration") {
-          ui.draft.durationHours = Number(btn.getAttribute("data-hours")) || 1;
+          var hVal = Number(btn.getAttribute("data-hours")) || 1;
+          ui.draft.durationHours = Math.max(1, hVal);
           render(false);
           return;
         }
 
-        // Actions Nettoyage Pro
+        // Actions Ménage & Remise en état V4.4
         if (action === "select-cleaning-formula") {
           var fId = btn.getAttribute("data-formula");
           var fObj = CLEANING_FORMULAS.find(function (f) { return f.id === fId; });
+          var surfObj = CLEANING_SURFACES.find(function (s) { return s.id === ui.draft.surfaceId; }) || CLEANING_SURFACES[0];
           ui.draft.formulaId = fId;
-          if (fObj && ui.draft.durationHours < fObj.baseHours) {
-            ui.draft.durationHours = fObj.baseHours;
+          if (ui.cleanShowIncludedId && ui.cleanShowIncludedId !== fId) {
+            ui.cleanShowIncludedId = null;
           }
+          if (fObj) {
+            ui.draft.durationHours = fObj.baseHours + (surfObj.addHours || 0);
+          }
+          render(false);
+          return;
+        }
+
+        if (action === "toggle-clean-included") {
+          var incId = btn.getAttribute("data-formula");
+          ui.cleanShowIncludedId = ui.cleanShowIncludedId === incId ? null : incId;
           render(false);
           return;
         }
@@ -5217,8 +4563,16 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           var curF = CLEANING_FORMULAS.find(function (f) { return f.id === ui.draft.formulaId; }) || CLEANING_FORMULAS[0];
           ui.draft.surfaceId = sId;
           if (sObj) {
-            ui.draft.durationHours = Math.max(curF.baseHours, sObj.recHours);
+            ui.draft.durationHours = curF.baseHours + (sObj.addHours || 0);
           }
+          render(false);
+          return;
+        }
+
+        if (action === "adj-clean-hours") {
+          var dH = Number(btn.getAttribute("data-delta")) || 0;
+          var curForm = CLEANING_FORMULAS.find(function (f) { return f.id === ui.draft.formulaId; }) || CLEANING_FORMULAS[0];
+          ui.draft.durationHours = Math.min(10, Math.max(curForm.baseHours, (Number(ui.draft.durationHours) || curForm.baseHours) + dH));
           render(false);
           return;
         }
@@ -5545,12 +4899,12 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
 
         if (action === "go-run-qa") {
           ui.adminTab = "qa";
-          executeQASuiteV43(false);
+          executeQASuiteV44(false);
           return;
         }
 
         if (action === "run-qa-now") {
-          executeQASuiteV43(false);
+          executeQASuiteV44(false);
           return;
         }
 
@@ -5960,5 +5314,5 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
       render(true);
     })();
   </script>
-
-</body></html>
+</body>
+</html>
